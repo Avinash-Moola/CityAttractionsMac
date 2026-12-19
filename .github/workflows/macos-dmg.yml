@@ -1,0 +1,64 @@
+name: macOS DMG
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      # If the project was uploaded as a zip, extract it first
+      - name: Unzip project if needed
+        run: |
+          if [ -z "$(find . -name 'Package.swift' -not -path './.git/*' | head -n 1)" ]; then
+            find . -name '*.zip' -not -path './.git/*' | while read -r z; do
+              echo "Unzipping $z"; unzip -q -o "$z" -d "$(dirname "$z")"
+            done
+          fi
+
+      # Finds the folder that contains Package.swift, wherever it was uploaded
+      - name: Locate project
+        id: proj
+        run: |
+          f=$(find . -name 'Package.swift' -not -path './.git/*' -not -path '*/.build/*' | head -n 1)
+          if [ -z "$f" ]; then
+            echo "No Package.swift found in repo. Files present:"; find . -not -path './.git/*' | head -50
+            exit 1
+          fi
+          dir=$(dirname "$f")
+          echo "Project dir: $dir"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+
+      - name: Build universal release binary (Apple Silicon + Intel)
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: swift build -c release --arch arm64 --arch x86_64
+
+      - name: Create .app bundle and DMG
+        working-directory: ${{ steps.proj.outputs.dir }}
+        run: |
+          BIN=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)
+          APP="dist/City Attractions.app"
+          rm -rf dist dmg_stage CityAttractions.dmg
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "$BIN/CityAttractions" "$APP/Contents/MacOS/CityAttractions"
+          cp Info.plist "$APP/Contents/Info.plist"
+          chmod +x "$APP/Contents/MacOS/CityAttractions"
+          # Ad-hoc signature (no Apple developer account needed)
+          codesign --force --deep --sign - "$APP"
+
+          mkdir dmg_stage
+          cp -R "$APP" dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "City Attractions" -srcfolder dmg_stage -ov -format UDZO CityAttractions.dmg
+          ls -lh CityAttractions.dmg
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: city-attractions-dmg
+          path: ${{ steps.proj.outputs.dir }}/CityAttractions.dmg
